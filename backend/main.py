@@ -19,6 +19,7 @@ from models import (
     RecommendationResponse,
     HeartRequest,
     ReviewRequest,
+    UserEmailRequest
 )
 from event_recommender import recommend_events
 from restaurant_recommender import recommend_restaurants
@@ -121,6 +122,29 @@ def validate_trip_dates(request: VisitorProfileRequest):
             status_code=400,
             detail="trip_end_date cannot be before trip_start_date.",
         )
+
+
+import time
+
+_sheet_cache: dict = {}
+CACHE_TTL_SECONDS = 15  # how long a cached read stays valid before refetching
+
+
+def get_sheet_as_df_cached(tab_name: str):
+    now = time.time()
+    cached = _sheet_cache.get(tab_name)
+
+    if cached and (now - cached["time"] < CACHE_TTL_SECONDS):
+        return cached["df"].copy()  # .copy() so callers mutating the df don't corrupt the cache
+
+    df = get_sheet_as_df(tab_name)
+    _sheet_cache[tab_name] = {"df": df, "time": now}
+    return df.copy()
+
+
+def invalidate_sheet_cache(tab_name: str):
+    """Call this after a write to that tab, so the next read reflects the change immediately."""
+    _sheet_cache.pop(tab_name, None)
     
 # ---------------------------------------------------------------------------
 # Shared helper: log every recommendation shown, regardless of listing type
@@ -133,18 +157,21 @@ def log_recommendations(records, user_id, listing_type, id_field, name_field):
         rows = []
         for row in records:
             listing_id = row.get(id_field) or row.get(name_field, "")
+            log_id = f"L-{uuid.uuid4().hex[:8]}"
             rows.append([
+                log_id,
                 user_id,
                 listing_type,
                 listing_id,
                 row.get("fallback_stage", ""),
-                row.get("similarity_score", ""),
                 row.get("final_score", ""),
+                row.get("similarity_score", ""),
                 row.get("rank", ""),
                 str(datetime.now()),
             ])
         if rows:
             sheet.append_rows(rows)
+            invalidate_sheet_cache("recommendation_log")
     except Exception as e:
         # Logging should never break a recommendation response
         print(f"Warning: failed to write Recommendation_Log: {e}")
@@ -255,17 +282,17 @@ def get_attraction_recommendations(request: VisitorProfileRequest):
 def add_heart(heart: HeartRequest):
     validate_listing_exists(heart.listing_type, heart.listing_id)
 
-    df = get_sheet_as_df("hearts")
+    df = get_sheet_as_df_cached("hearts")   # ← cached read
     if not df.empty:
         user_col = "User_ID" if "User_ID" in df.columns else "user_id"
         type_col = "Listing_Type" if "Listing_Type" in df.columns else "listing_type"
         id_col = "Listing_ID" if "Listing_ID" in df.columns else "listing_id"
 
-        df[user_col] = df[user_col].astype(str)  
+        df[user_col] = df[user_col].astype(str)
         df[id_col] = df[id_col].astype(str)
 
         duplicate = df[
-            (df[user_col] == str(heart.user_id)) &             
+            (df[user_col] == str(heart.user_id)) &
             (df[type_col].str.lower() == heart.listing_type.lower()) &
             (df[id_col] == str(heart.listing_id))
         ]
@@ -280,6 +307,7 @@ def add_heart(heart: HeartRequest):
         [heart_id, heart.user_id, heart.listing_type, heart.listing_id, str(datetime.now())],
         context="heart",
     )
+    invalidate_sheet_cache("hearts")   # ← so the new heart shows up immediately, not after 15s
 
     return {"status": "saved", "heart_id": heart_id}
 
@@ -289,7 +317,7 @@ def get_hearts(user_id: str, listing_type: Optional[str] = None, listing_id: Opt
     if listing_type is not None and listing_id is not None:
         validate_listing_exists(listing_type, listing_id)
     try:
-        df = get_sheet_as_df("hearts")
+        df = get_sheet_as_df_cached("hearts")   # ← cached read
         if df.empty:
             return []
 
@@ -297,10 +325,10 @@ def get_hearts(user_id: str, listing_type: Optional[str] = None, listing_id: Opt
         type_col = "Listing_Type" if "Listing_Type" in df.columns else "listing_type"
         id_col = "Listing_ID" if "Listing_ID" in df.columns else "listing_id"
 
-        df[user_col] = df[user_col].astype(str)  
+        df[user_col] = df[user_col].astype(str)
         df[id_col] = df[id_col].astype(str)
 
-        user_hearts = df[df[user_col] == str(user_id)]  
+        user_hearts = df[df[user_col] == str(user_id)]
 
         if listing_type is not None:
             user_hearts = user_hearts[user_hearts[type_col].str.lower() == listing_type.lower()]
@@ -310,8 +338,6 @@ def get_hearts(user_id: str, listing_type: Optional[str] = None, listing_id: Opt
         return user_hearts.to_dict(orient="records")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch likes: {e}")
-    
-
 
 
 @app.post("/reviews")
@@ -332,15 +358,16 @@ def add_review(review: ReviewRequest):
          review.rating, comment, sentiment, str(datetime.now())],
         context="review",
     )
+    invalidate_sheet_cache("reviews")   # ← so this review shows up immediately
 
     return {"status": "saved", "review_id": review_id, "sentiment": sentiment}
-    
+
 
 @app.get("/reviews/{listing_type}/{listing_id}")
 def get_reviews(listing_type: str, listing_id: str):
     validate_listing_exists(listing_type, listing_id)
     try:
-        df = get_sheet_as_df("reviews")
+        df = get_sheet_as_df_cached("reviews")   # ← cached read
         if df.empty:
             return []
 
@@ -357,6 +384,7 @@ def get_reviews(listing_type: str, listing_id: str):
         return listing_reviews.to_dict(orient="records")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to fetch reviews: {e}")
+        
 
 @app.get("/browse/{listing_type}")
 def browse_listings(listing_type: str, limit: Optional[int] = None):
@@ -382,6 +410,8 @@ def browse_listings(listing_type: str, limit: Optional[int] = None):
         
     df = df.astype(object).where(pd.notna(df), None)
 
+    df = df.astype(object).where(pd.notna(df),None)
+
     records = df.to_dict(orient="records")
 
     return {
@@ -389,6 +419,72 @@ def browse_listings(listing_type: str, limit: Optional[int] = None):
         "num_results": len(records),
         "recommendations": records,
     }
+
+def get_or_create_user(email: str) -> str:
+    email = (email or "").strip().lower()
+    df = get_sheet_as_df("users")
+
+    if not df.empty:
+        email_col = "user_email" if "user_email" in df.columns else "User_Email"
+        id_col = "User_ID" if "User_ID" in df.columns else "user_id"
+        df[email_col] = df[email_col].astype(str).str.strip().str.lower()
+
+        match = df[df[email_col] == email]
+        if not match.empty:
+            return str(match.iloc[0][id_col])
+
+    user_id = f"U-{uuid.uuid4().hex[:8]}"
+    sheet = get_sheet("users")
+    append_row_safe(sheet, [user_id, email], context="user")
+    return user_id
+
+@app.post("/users")
+def register_user(payload: UserEmailRequest):
+    email = (payload.email or "").strip().lower()
+    if "@" not in email or "." not in email:
+        raise HTTPException(status_code=400, detail="Invalid email address.")
+
+    user_id = get_or_create_user(email)
+    return {"status": "ok", "user_id": user_id, "email": email}
+
+
+
+def log_trip_preferences(request: VisitorProfileRequest) -> str:
+    preference_id = f"P-{uuid.uuid4().hex[:8]}"
+    sheet = get_sheet("trip_preferencee")
+
+    row = [
+        preference_id,
+        request.user_id,
+        ", ".join(request.city),
+        str(request.trip_start_date),
+        str(request.trip_end_date) if request.trip_end_date else "",
+        request.daily_food_budget,
+        request.daily_attraction_budget,
+        ", ".join(request.activity_preferences),
+        request.activity_other or "",
+        ", ".join(request.cuisine_preferences),
+        request.cuisine_other or "",
+        ", ".join(request.event_preferences),
+        ", ".join(request.attraction_environment), 
+        ", ".join(request.weather_preference),
+        request.traveling_with_kids,
+        request.num_recommendations,
+        str(datetime.now()),
+    ]
+
+    append_row_safe(sheet, row, context="trip preference")
+    return preference_id
+
+
+@app.post("/trip-preferences")
+def submit_trip_preferences(request: VisitorProfileRequest):
+    if request.trip_end_date is not None and request.trip_end_date < request.trip_start_date:
+        raise HTTPException(status_code=400, detail="trip_end_date cannot be before trip_start_date.")
+
+    preference_id = log_trip_preferences(request)
+    return {"status": "saved", "preference_id": preference_id}
+
 
 app.add_middleware(
     CORSMiddleware,

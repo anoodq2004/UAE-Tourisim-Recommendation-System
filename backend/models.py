@@ -127,6 +127,7 @@ def build_attraction_profile(req: VisitorProfileRequest) -> dict:
 
 # --- Response schemas ---
 class EventRecommendation(BaseModel):
+    Event_ID: str      
     visitor_id: str
     Name: str
     Categories: list
@@ -160,3 +161,6 @@ class ReviewRequest(BaseModel):
     listing_id: str
     rating: int
     comment: str
+
+class UserEmailRequest(BaseModel):
+    email: str
