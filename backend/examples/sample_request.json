@@ -1,0 +1,61 @@
+{
+  "description": "Example request for the UAE Tourism Recommendation API",
+
+  "available_endpoints": [
+    "POST /recommend-events",
+    "POST /recommend-restaurants",
+    "POST /recommend-attractions"
+  ],
+
+  "request": {
+    "user_id": "demo_user",
+    "trip_start_date": "2026-10-01",
+    "trip_end_date": "2026-10-10",
+    "city": [
+      "Dubai",
+      "Abu Dhabi"
+    ],
+    "daily_food_budget": "medium",
+    "daily_attraction_budget": "medium",
+    "activity_preferences": [
+      "Culture focused (Museum/Galleries/..)",
+      "Nature focused (Beach/Desert/Parks/...)"
+    ],
+    "activity_other": "",
+    "cuisine_preferences": [
+      "Italian",
+      "International"
+    ],
+    "cuisine_other": "",
+    "event_preferences": [
+    "Entertainment",
+    "Concert"
+    ],
+    "attraction_environment": [
+      "Indoor",
+      "Outdoor"
+    ],
+    "weather_preference": [
+      "Normal"
+    ],
+    "crowdedness_preference": "moderate",
+    "traveling_with_kids": false,
+    "num_recommendations": 5,
+    "additional_notes": ""
+  },
+
+  "response_shape": {
+    "visitor_id": "demo_user",
+    "num_results": 5,
+    "recommendations": [
+      {
+        "listing_id": "string or number",
+        "name": "string",
+        "similarity_score": 0.0,
+        "final_score": 0.0,
+        "fallback_stage": "strict_match",
+        "recommendation_reason": "string"
+      }
+    ]
+  }
+}
